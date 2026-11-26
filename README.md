@@ -14,12 +14,13 @@ Stage 1 · Speech to text         Groq whisper-large-v3 → whisper-large-v3-tur
   │  forced Hindi decoding + a Hinglish example sentence, site vocabulary and weekdays as
   │  the prompt, so English words stay in Latin script ("false ceiling का POP done है")
   ▼
-Stage 1.5 · Cleanup              Groq gpt-oss-120b (low effort, best effort)
+Stage 1.5 · Cleanup              gpt-oss-20b → qwen3.8-27b → Gemini flash-lite (best effort)
   │  fixes clear mishearings only ("wrong site" → "wrong shade", "पंडे" → "Monday").
   │  The model returns a list of word fixes; Python applies them only when the words are
   │  unique in the transcript. Corrected words are underlined, original shown on hover.
   ▼
-Stage 2 · Transcript → points    Groq openai/gpt-oss-120b → gpt-oss-20b → Gemini
+Stage 2 · Transcript → points    Groq gpt-oss-120b → gpt-oss-20b → qwen3.8-27b →
+                                 Gemini 3.5 flash-lite → 3.1 flash-lite
   │  strict JSON schema + "never guess" rules + optional project context
   ▼
 Python checks (no AI)
@@ -37,7 +38,7 @@ UI: editable transcript · summary · cards grouped by type · clarification que
     click a card to highlight its quote · Re-extract · copy for WhatsApp · download JSON
 ```
 
-Every result shows which model answered. If a backup model was used, the UI says so.
+Every model has its own free quota. A model that hits a rate limit is skipped until it resets (a daily limit: until the next day), so the chain never dead-ends on an exhausted model. Every result shows which model answered; if a backup model was used, the UI says so.
 
 ## Project layout
 
@@ -86,8 +87,9 @@ All settings are environment variables (or `.env` locally). See `.env.example` f
 | `GROQ_API_KEY` | | Primary provider (required for the default setup) |
 | `GEMINI_API_KEY` | | Fallback provider (optional but recommended) |
 | `ACCESS_CODE` | empty | Shared code for the hosted demo. Empty = no code screen |
-| `ASR_PROVIDERS` / `LLM_PROVIDERS` | `groq,gemini` | Provider order per stage |
-| `GROQ_EXTRACT_MODEL` | `openai/gpt-oss-120b` | Extraction model |
+| `EXTRACT_CHAIN` | Groq gpt-oss-120b → gpt-oss-20b → qwen3.8-27b → Gemini 3.5 / 3.1 flash-lite | Extraction models, `provider:model`, in order |
+| `CLEANUP_CHAIN` | Groq gpt-oss-20b → qwen3.8-27b → Gemini 3.5 / 3.1 flash-lite | Mishearing-fix models, in order |
+| `ASR_PROVIDERS` | `groq,gemini` | Speech-to-text provider order |
 | `GROQ_REASONING_EFFORT` | `medium` | `low` uses about half the tokens |
 | `CLEANUP_ENABLED` | `true` | The mishearing-fix step between transcription and extraction |
 | `FORCE_IPV4` | `true` | Avoids hangs on networks with a broken IPv6 route |
@@ -119,7 +121,7 @@ Visitors enter their email and get a one-time PIN from Cloudflare. The URL chang
 
 ## Known limitations
 
-- **Free-tier rate limits.** Groq allows about 8,000 tokens per minute on `gpt-oss-120b`. One note (cleanup + extraction) uses about 5,000, so roughly 1-2 notes per minute. After that, `gpt-oss-20b` and then Gemini take over automatically (slower, and Gemini Flash has only 20 requests a day per model). Whisper on Groq allows 20 requests per minute.
+- **Free-tier rate limits.** Each Groq model allows about 8,000 tokens per minute; one extraction uses about 3,700 on `gpt-oss-120b`, so roughly 2 notes per minute before `gpt-oss-20b`, then `qwen3.8-27b` (a Groq *preview* model), then Gemini flash-lite (500 requests a day each) take over. Rate-limited models are skipped until they reset. Whisper on Groq allows 20 requests per minute.
 - **Speech recognition is not perfect.** The cleanup step fixes clear mishearings, but it deliberately leaves anything it isn't sure about. The transcript is editable, and **Re-extract** reruns stage 2 on the corrected text. `compare.py` / `run_extract.py` work on the raw transcripts, without cleanup.
 - **The AI can still vary between runs.** The prompt rules plus the Python checks catch the important cases (made-up locations, wrong dates, vague rooms), but types and priorities can occasionally differ. Every point shows its source quote so it can be checked.
 - **Clarification questions may quote the supervisor's words in Devanagari**, even in English mode.

@@ -1,8 +1,9 @@
 """Stage 1.5: fix obvious speech-recognition mishearings before extraction.
 
 Whisper sometimes hears a site word as a similar-sounding one: "wrong shade" -> "wrong site",
-"मंडे" -> "पंडे", "railing" -> "driving". A cheap Groq call (gpt-oss-120b, low reasoning)
-spots these using the site vocabulary, weekdays and names from the project context.
+"मंडे" -> "पंडे", "railing" -> "driving". A cheap call spots these using the site vocabulary,
+weekdays and names from the project context. It walks CLEANUP_CHAIN (config.py), which starts
+on Groq gpt-oss-20b so the main extraction model's quota is left alone.
 
 Safety rails, so nothing changes silently or gets rephrased:
   * The model returns only a list of {heard, corrected, reason}; it never rewrites the text.
@@ -11,7 +12,8 @@ Safety rails, so nothing changes silently or gets rephrased:
     "site पे" can't be swapped by accident), is at most 4 words, and doesn't overlap another fix.
   * Every applied fix is returned with its position, so the UI highlights the corrected
     word and shows the original on hover.
-  * Best effort: if Groq is unavailable, the original transcript is used unchanged.
+  * Best effort: if every model in the chain is unavailable, the original transcript is
+    used unchanged.
 
 No FastAPI imports: usable from a Gradio app as well.
 """
@@ -23,9 +25,9 @@ from dataclasses import asdict, dataclass, field
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
-import groq_client
 from asr.vocab import vocabulary
 from config import settings
+from llm import json_call, parse_chain
 from providers import ProviderError
 
 log = logging.getLogger("sitenotes.cleanup")
@@ -94,26 +96,32 @@ def cleanup(transcript: str, context: str = "") -> CleanupResult:
     system = PROMPT.format(vocab=", ".join(vocabulary()))
     user = f"<project_context>\n{context.strip() or '(none given)'}\n</project_context>\n\n<transcript>\n{transcript}\n</transcript>"
 
-    def request(client, model):
-        return client.chat.completions.create(
-            model=model,
-            messages=[{"role": "system", "content": system}, {"role": "user", "content": user}],
-            response_format={"type": "json_schema", "json_schema": {"name": "corrections", "strict": True, "schema": SCHEMA}},
-            reasoning_effort=settings.cleanup_reasoning_effort or None,
-            max_completion_tokens=2048,
-        )
-
     try:
-        response, model = groq_client.call([settings.cleanup_model, *settings.cleanup_fallbacks], request)
-        fixes = Fixes.model_validate_json(response.choices[0].message.content or "").corrections
-    except (ProviderError, ValidationError) as e:
-        log.warning("Transcript cleanup skipped: %s", e)
+        chain = parse_chain(settings.cleanup_chain)
+    except ValueError as e:
+        log.warning("Transcript cleanup skipped: CLEANUP_CHAIN is misconfigured (%s)", e)
         return CleanupResult(transcript)
 
-    text, corrections = apply_fixes(transcript, fixes)
-    if corrections:
-        log.info("Cleanup: %s", "; ".join(f"{c.original} -> {c.corrected}" for c in corrections))
-    return CleanupResult(text, corrections, f"groq:{model}")
+    for i, (provider, model) in enumerate(chain):
+        try:
+            raw, used = json_call(
+                provider, model, system, user, SCHEMA,
+                schema_name="corrections", max_tokens=2048,
+                groq_reasoning=settings.cleanup_reasoning_effort, gemini_thinking="low",
+                fail_fast=True,   # best effort: never wait on retries for cleanup
+            )
+            fixes = Fixes.model_validate_json(raw).corrections
+        except (ProviderError, ValidationError) as e:
+            log.warning("Cleanup via %s:%s failed (%s)%s", provider, model, str(e)[:120],
+                        " -> trying next model" if i < len(chain) - 1 else "")
+            continue
+        text, corrections = apply_fixes(transcript, fixes)
+        if corrections:
+            log.info("Cleanup (%s): %s", used, "; ".join(f"{c.original} -> {c.corrected}" for c in corrections))
+        return CleanupResult(text, corrections, used)
+
+    log.warning("Transcript cleanup skipped: no model in the chain was available")
+    return CleanupResult(transcript)
 
 
 _LETTER = r"[\wऀ-ॣ०-ॿ]"   # word characters incl. Devanagari vowel signs

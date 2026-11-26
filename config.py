@@ -45,22 +45,29 @@ class Settings:
     gemini_api_key: str = _str("GEMINI_API_KEY")
     access_code: str = _str("ACCESS_CODE")   # shared code for the hosted demo; empty = no gate
 
-    # Provider order per stage: the first that works answers, the rest are fallbacks.
+    # Speech to text: provider order (the first that works answers).
     asr_providers: list[str] = field(default_factory=lambda: [p.lower() for p in _list("ASR_PROVIDERS")] or ["groq", "gemini"])
-    llm_providers: list[str] = field(default_factory=lambda: [p.lower() for p in _list("LLM_PROVIDERS")] or ["groq", "gemini"])
+
+    # Extraction and cleanup: ordered "provider:model" chains. The defaults live HERE (not
+    # only in .env) so a fresh deploy with just the API keys gets the full fallback chain.
+    # Each model has its own free-tier quota; a model that hits a limit is skipped until
+    # it resets (providers.cool_down). Cleanup starts on gpt-oss-20b to leave the main
+    # extraction model's quota alone.
+    extract_chain: list[str] = field(default_factory=lambda: _list("EXTRACT_CHAIN") or [
+        "groq:openai/gpt-oss-120b", "groq:openai/gpt-oss-20b", "groq:qwen/qwen3.8-27b",
+        "gemini:gemini-3.5-flash-lite", "gemini:gemini-3.1-flash-lite"])
+    cleanup_chain: list[str] = field(default_factory=lambda: _list("CLEANUP_CHAIN") or [
+        "groq:openai/gpt-oss-20b", "groq:qwen/qwen3.8-27b",
+        "gemini:gemini-3.5-flash-lite", "gemini:gemini-3.1-flash-lite"])
 
     groq_asr_model: str = _str("GROQ_ASR_MODEL", "whisper-large-v3")
-    groq_asr_fallbacks: list[str] = field(default_factory=lambda: _list("GROQ_ASR_FALLBACK_MODELS"))
+    groq_asr_fallbacks: list[str] = field(default_factory=lambda: _list("GROQ_ASR_FALLBACK_MODELS") or ["whisper-large-v3-turbo"])
     groq_asr_language: str = _str("GROQ_ASR_LANGUAGE", "hi")
-    groq_extract_model: str = _str("GROQ_EXTRACT_MODEL", "openai/gpt-oss-120b")
-    groq_extract_fallbacks: list[str] = field(default_factory=lambda: _list("GROQ_EXTRACT_FALLBACK_MODELS"))
-    groq_reasoning_effort: str = _str("GROQ_REASONING_EFFORT", "medium").lower()
+    groq_reasoning_effort: str = _str("GROQ_REASONING_EFFORT", "medium").lower()   # gpt-oss only
     groq_timeout: float = _float("GROQ_TIMEOUT_SECONDS", 60)
 
     # Transcript cleanup (fix obvious mishearings between transcription and extraction)
     cleanup_enabled: bool = _str("CLEANUP_ENABLED", "true").lower() in ("1", "true", "yes")
-    cleanup_model: str = _str("CLEANUP_MODEL", "openai/gpt-oss-120b")
-    cleanup_fallbacks: list[str] = field(default_factory=lambda: _list("CLEANUP_FALLBACK_MODELS") or ["openai/gpt-oss-20b"])
     cleanup_reasoning_effort: str = _str("CLEANUP_REASONING_EFFORT", "low").lower()
 
     # Long audio is split at a quiet point before this many seconds (all providers)
@@ -68,9 +75,8 @@ class Settings:
     force_ipv4: bool = _str("FORCE_IPV4", _str("GEMINI_FORCE_IPV4", "true")).lower() in ("1", "true", "yes")
 
     gemini_asr_model: str = _str("GEMINI_ASR_MODEL", "gemini-3.6-flash")
-    gemini_extract_model: str = _str("GEMINI_EXTRACT_MODEL", "gemini-3.8-flash")
-    gemini_asr_fallbacks: list[str] = field(default_factory=lambda: _list("GEMINI_ASR_FALLBACK_MODELS"))
-    gemini_extract_fallbacks: list[str] = field(default_factory=lambda: _list("GEMINI_EXTRACT_FALLBACK_MODELS"))
+    gemini_asr_fallbacks: list[str] = field(default_factory=lambda: _list("GEMINI_ASR_FALLBACK_MODELS") or [
+        "gemini-3.5-flash-lite", "gemini-3.1-flash-lite"])
     gemini_asr_thinking: str = _str("GEMINI_ASR_THINKING", "low").lower()
     gemini_extract_thinking: str = _str("GEMINI_EXTRACT_THINKING", "medium").lower()
 
@@ -81,8 +87,7 @@ class Settings:
     extra_vocabulary: list[str] = field(default_factory=lambda: _list("EXTRA_VOCABULARY"))
 
     local_hf_model: str = _str("LOCAL_HF_MODEL", "Trelis/whisper-hinglish-preview")
-    ollama_url: str = _str("OLLAMA_URL", "http://localhost:11434")
-    ollama_model: str = _str("OLLAMA_MODEL", "qwen3:8b")
+    ollama_url: str = _str("OLLAMA_URL", "http://localhost:11434")   # used by "ollama:<model>" chain entries
 
     ffmpeg_path: str = _str("FFMPEG_PATH")
 

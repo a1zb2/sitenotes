@@ -19,8 +19,9 @@ How it works
        in meta.grounding_fixes.
      - Every needs_clarification item gets a question.
 
-Providers are tried in LLM_PROVIDERS order (default: groq, then gemini; ollama works as a
-fully offline option). If one fails or returns invalid JSON, the next one is asked.
+Models are tried in EXTRACT_CHAIN order (config.py: Groq gpt-oss-120b, gpt-oss-20b,
+qwen3.8-27b, then Gemini flash-lite models; "ollama:<model>" works fully offline). If one
+fails, is rate-limited or returns invalid JSON, the next one is asked.
 No FastAPI imports here, so a Gradio app can call extract() directly.
 """
 from __future__ import annotations
@@ -32,14 +33,11 @@ from dataclasses import dataclass
 from datetime import date
 from typing import Literal
 
-import httpx
-from google.genai import types
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
-import groq_client
-from dates import resolve
 from config import settings
-from gemini_client import generate, thinking_config
+from dates import resolve
+from llm import json_call, parse_chain
 from providers import ProviderError
 
 log = logging.getLogger("sitenotes.extract")
@@ -186,64 +184,15 @@ class ExtractionError(ProviderError):
 
 
 # --------------------------------------------------------------------------- providers
-# Each provider returns (raw JSON text, "provider:model") or raises ProviderError.
-def _extract_groq(system: str, user: str) -> tuple[str, str]:
-    def request(client, model):
-        return client.chat.completions.create(
-            model=model,
-            messages=[{"role": "system", "content": system}, {"role": "user", "content": user}],
-            response_format={
-                "type": "json_schema",
-                "json_schema": {"name": "action_report", "strict": True, "schema": RESPONSE_SCHEMA},
-            },
-            reasoning_effort=settings.groq_reasoning_effort or None,
-            max_completion_tokens=8192,
-        )
-
-    response, model = groq_client.call([settings.groq_extract_model, *settings.groq_extract_fallbacks], request)
-    text = response.choices[0].message.content
-    if not text:
-        raise ExtractionError("Groq returned an empty answer.")
-    return text, f"groq:{model}"
-
-
-def _extract_gemini(system: str, user: str) -> tuple[str, str]:
-    config = types.GenerateContentConfig(
-        system_instruction=system,
-        response_mime_type="application/json",
-        response_json_schema=RESPONSE_SCHEMA,
-        thinking_config=thinking_config(settings.gemini_extract_thinking),
+def _call(provider: str, model: str, system: str, user: str, fail_fast: bool) -> tuple[str, str]:
+    """One chain entry: returns (raw JSON text, "provider:model") or raises ProviderError."""
+    return json_call(
+        provider, model, system, user, RESPONSE_SCHEMA,
+        schema_name="action_report", max_tokens=8192,
+        groq_reasoning=settings.groq_reasoning_effort,
+        gemini_thinking=settings.gemini_extract_thinking,
+        fail_fast=fail_fast,
     )
-    response, model = generate(
-        settings.gemini_extract_model, user, config, fallbacks=settings.gemini_extract_fallbacks
-    )
-    if not response.text:
-        raise ExtractionError("Gemini returned an empty answer.")
-    return response.text, f"gemini:{model}"
-
-
-def _extract_ollama(system: str, user: str) -> tuple[str, str]:
-    try:
-        r = httpx.post(
-            f"{settings.ollama_url.rstrip('/')}/api/chat",
-            json={
-                "model": settings.ollama_model,
-                "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
-                "format": RESPONSE_SCHEMA,     # Ollama structured outputs
-                "stream": False,
-                "options": {"temperature": 0.2},
-            },
-            timeout=httpx.Timeout(300, connect=5),
-        )
-        r.raise_for_status()
-    except httpx.ConnectError as e:
-        raise ExtractionError(f"Ollama is not running at {settings.ollama_url}. Start it, or set LLM_PROVIDER=gemini.") from e
-    except httpx.HTTPError as e:
-        raise ExtractionError(f"Ollama request failed: {e}") from e
-    return r.json()["message"]["content"], f"ollama:{settings.ollama_model}"
-
-
-PROVIDERS = {"groq": _extract_groq, "gemini": _extract_gemini, "ollama": _extract_ollama}
 
 
 # --------------------------------------------------------------------------- main entry
@@ -257,30 +206,32 @@ def extract(
         raise ExtractionError("The transcript is empty, so there is nothing to extract.")
     language = language if language in LANGUAGE_RULES else "english"
     recording_date = recording_date or date.today()
-    unknown = [p for p in settings.llm_providers if p not in PROVIDERS]
-    if unknown:
-        raise ExtractionError(f"Unknown LLM provider(s) {unknown}. Options: {', '.join(PROVIDERS)}")
+    try:
+        chain = parse_chain(settings.extract_chain)
+    except ValueError as e:
+        raise ExtractionError(f"EXTRACT_CHAIN is misconfigured: {e}") from e
 
     start = time.perf_counter()
     system = SYSTEM_PROMPT.format(language_rule=LANGUAGE_RULES[language])
     user = build_user_prompt(transcript, recording_date, context)
     last: ProviderError | None = None
-    for i, name in enumerate(settings.llm_providers):
+    for i, (provider, model) in enumerate(chain):
+        fail_fast = i < len(chain) - 1   # more options after this one: don't wait on retries
         try:
-            report, model_used = _ask(name, system, user)
+            report, model_used = _ask(provider, model, system, user, fail_fast)
             problems = _output_problems(report)
             if problems:
                 # e.g. descriptions in Devanagari although English was asked for, or the summary
                 # restating a deadline in its own words. Ask the same model once more.
                 log.warning("%s: %s; retrying once", model_used, ", ".join(problems))
                 reminders = "".join(REMINDERS[p][language] for p in problems)
-                retry, retry_model = _ask(name, system, user + reminders)
+                retry, retry_model = _ask(provider, model, system, user + reminders, fail_fast)
                 if len(_output_problems(retry)) < len(problems):
                     report, model_used = retry, retry_model
         except ProviderError as e:
             last = e
-            if i < len(settings.llm_providers) - 1:
-                log.warning("Extraction via %s failed (%s) -> falling back to %s", name, e, settings.llm_providers[i + 1])
+            if fail_fast:
+                log.warning("Extraction via %s:%s failed (%s) -> trying %s:%s", provider, model, e, *chain[i + 1])
             continue
         data, fixes = _postprocess(report, transcript, recording_date, context, language)
         if fixes:
@@ -296,8 +247,8 @@ def extract(
     raise ExtractionError(str(last) if last else "No extraction provider is configured.")
 
 
-def _ask(name: str, system: str, user: str) -> tuple[ActionReport, str]:
-    raw, model_used = PROVIDERS[name](system, user)
+def _ask(provider: str, model: str, system: str, user: str, fail_fast: bool) -> tuple[ActionReport, str]:
+    raw, model_used = _call(provider, model, system, user, fail_fast)
     try:
         return ActionReport.model_validate_json(_strip_fences(raw)), model_used
     except ValidationError as e:

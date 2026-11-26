@@ -27,7 +27,8 @@ from google import genai
 from google.genai import errors, types
 
 from config import settings
-from providers import Deadline, ProviderError, call_with_deadline, ipv4_transport
+from providers import (Deadline, ProviderError, available, call_with_deadline, cool_down,
+                       ipv4_transport, seconds_until_midnight)
 
 log = logging.getLogger("sitenotes.gemini")
 # The SDK logs every HTTP request and an "AFC is enabled" line at INFO; keep the console readable.
@@ -123,23 +124,26 @@ def generate(
     contents,
     config: types.GenerateContentConfig,
     fallbacks: list[str] | None = None,
+    fail_fast: bool = False,
 ) -> tuple[types.GenerateContentResponse, str]:
     """generate_content with pacing, retries and model fallback.
 
-    `fallbacks` are tried in order if `model` can't answer (each stage passes its own
-    list from .env). Returns (response, model_that_answered). Raises GeminiError when
-    every model fails.
+    `fallbacks` are tried in order if `model` can't answer. Models resting after a 429 are
+    skipped. fail_fast=True means the caller has more options after this call (a longer
+    chain), so give up quickly instead of retrying with long waits.
+    Returns (response, model_that_answered). Raises GeminiError when every model fails.
     """
-    chain = list(dict.fromkeys([model, *(fallbacks or [])]))
-    last_message = "Gemini request failed."
+    chain = [m for m in dict.fromkeys([model, *(fallbacks or [])]) if available(f"gemini:{m}")]
+    last_message = "Gemini models are resting after hitting their quota; try again later."
     for i, name in enumerate(chain):
-        has_fallback = i < len(chain) - 1
+        is_last = i == len(chain) - 1
         try:
-            return _generate_one(name, contents, config, has_fallback), name
+            return _generate_one(name, contents, config, has_fallback=fail_fast or not is_last), name
         except _TryNextModel as e:
             last_message = e.message
-            log.warning("%s unavailable (%s) -> falling back to %s", name, e.message, chain[i + 1])
-    raise GeminiError(last_message)  # unreachable: the last model raises GeminiError itself
+            if not is_last:
+                log.warning("%s unavailable (%s) -> falling back to %s", name, e.message, chain[i + 1])
+    raise GeminiError(last_message)
 
 
 def _generate_one(model: str, contents, config, has_fallback: bool) -> types.GenerateContentResponse:
@@ -166,6 +170,10 @@ def _generate_one(model: str, contents, config, has_fallback: bool) -> types.Gen
             code, blob = e.code, f"{e.message} {e.details}"
             message = _friendly(code, blob, model)
             daily = code == 429 and "PerDay" in blob
+            if daily:   # free quota is per model and resets at midnight Pacific: rest until then
+                cool_down(f"gemini:{model}", seconds_until_midnight(-8), "daily quota used up")
+            elif code == 429:
+                cool_down(f"gemini:{model}", _suggested_delay(blob) or 60, "rate limit")
             server_errors += code >= 500
             timed_out = code == 504   # a hung model wastes minutes per try; don't retry it
             # Free-tier quotas are per model, so any 429 means "this model is out for now":

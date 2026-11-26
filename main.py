@@ -54,7 +54,8 @@ async def lifespan(_: FastAPI):
         log.info("ASR ready: %s (%s)", asr.name, asr.model_id)
     except Exception as e:  # keep the server up so the UI can show the error
         log.error("ASR provider failed to start: %s", e)
-    log.info("Extraction order: %s", " > ".join(settings.llm_providers))
+    log.info("Extraction chain: %s", " > ".join(settings.extract_chain))
+    log.info("Cleanup chain: %s", " > ".join(settings.cleanup_chain))
     if auth.enabled():
         log.info("Access code gate: ON")
     else:
@@ -103,13 +104,12 @@ async def _unexpected(_: Request, e: Exception):
 
 # --------------------------------------------------------------------------- helpers
 ASR_MODELS = {"groq": settings.groq_asr_model, "gemini": settings.gemini_asr_model, "local_hf": settings.local_hf_model}
-LLM_MODELS = {"groq": settings.groq_extract_model, "gemini": settings.gemini_extract_model, "ollama": settings.ollama_model}
 
 
-def _primary(providers: list[str], models: dict[str, str]) -> str:
-    """'provider:model' of the first provider in the chain, for spotting fallbacks in the UI."""
-    first = providers[0] if providers else ""
-    return f"{first}:{models.get(first, '')}"
+def _asr_primary() -> str:
+    """'provider:model' of the first speech-to-text provider, for spotting fallbacks in the UI."""
+    first = settings.asr_providers[0] if settings.asr_providers else ""
+    return f"{first}:{ASR_MODELS.get(first, '')}"
 
 
 def _save_upload(upload: UploadFile) -> Path:
@@ -176,9 +176,9 @@ def health():
 def info():
     return {
         "asr_providers": settings.asr_providers,
-        "asr_primary": _primary(settings.asr_providers, ASR_MODELS),
-        "llm_providers": settings.llm_providers,
-        "extract_primary": _primary(settings.llm_providers, LLM_MODELS),
+        "asr_primary": _asr_primary(),
+        "extract_chain": settings.extract_chain,
+        "extract_primary": settings.extract_chain[0] if settings.extract_chain else "",
         "max_upload_mb": settings.max_upload_mb,
     }
 

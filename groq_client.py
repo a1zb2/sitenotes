@@ -3,7 +3,9 @@ talks to Groq's OpenAI-compatible API.
 
 Deliberately simple resilience, because Groq is fast and its limits are generous:
   * 5xx / timeout / connection error -> retry the same model ONCE, then next model
-  * 429 (rate limit), 4xx            -> next model immediately
+  * 429 (rate limit), 4xx            -> next model immediately; a 429 also puts the model
+                                        to rest until Groq says it's usable again (until
+                                        midnight UTC for a daily limit), so later notes skip it
   * when the caller's model list is exhausted -> GroqError, and the provider chain
     falls back to the next provider (Gemini)
 """
@@ -15,7 +17,8 @@ import threading
 import groq
 
 from config import settings
-from providers import Deadline, ProviderError, call_with_deadline, http_client
+from providers import (Deadline, ProviderError, available, call_with_deadline, cool_down,
+                       http_client, parse_wait, seconds_until_midnight)
 
 log = logging.getLogger("sitenotes.groq")
 
@@ -60,6 +63,22 @@ def _friendly(e: Exception, model: str) -> str:
     return f"Groq request failed: {e}"
 
 
+def _rest(model: str, e: groq.RateLimitError) -> None:
+    """Remember a 429 so this model is skipped until Groq says it's usable again.
+    Daily limits (RPD/TPD) without a stated wait rest until midnight UTC."""
+    text = str(e)
+    daily = "per day" in text.lower() or "(rpd)" in text.lower() or "(tpd)" in text.lower()
+    wait = parse_wait(text)
+    try:
+        wait = wait or float(e.response.headers.get("retry-after", ""))
+    except (TypeError, ValueError):
+        pass
+    if daily:
+        cool_down(f"groq:{model}", wait or seconds_until_midnight(0), "daily limit reached")
+    else:
+        cool_down(f"groq:{model}", wait or 30, "per-minute limit reached")
+
+
 def _retryable(e: Exception) -> bool:
     if isinstance(e, (Deadline, groq.APIConnectionError, groq.APITimeoutError)):
         return True
@@ -72,14 +91,17 @@ def call(models: list[str], fn):
     Returns (result, model_that_answered). Raises GroqError if every model fails.
     """
     client = get_client()
-    last = "Groq request failed."
-    for i, model in enumerate(dict.fromkeys(models)):
+    models = [m for m in dict.fromkeys(models) if available(f"groq:{m}")]
+    last = "Groq models are resting after hitting their rate limits; using the next provider."
+    for i, model in enumerate(models):
         for attempt in (1, 2):
             try:
                 return call_with_deadline(lambda: fn(client, model), settings.groq_timeout), model
             except (groq.APIError, Deadline) as e:
                 if isinstance(e, groq.AuthenticationError):
                     raise GroqError(_friendly(e, model)) from e   # no point trying other models
+                if isinstance(e, groq.RateLimitError):
+                    _rest(model, e)
                 last = _friendly(e, model)
                 if attempt == 1 and _retryable(e):
                     log.warning("%s: %s, retrying once", model, last)
