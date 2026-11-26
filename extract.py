@@ -82,7 +82,7 @@ class UnclearSegment(Strict):
 
 
 class ActionReport(Strict):
-    summary: str = Field(description="2-3 short lines: what progressed, what is blocked or risky, what is needed.")
+    summary: str = Field(description="2-3 short lines: what progressed, what is blocked or risky, what is needed. Deadlines only as {due:N} placeholders, never as words.")
     items: list[Item]
     unclear_segments: list[UnclearSegment]
 
@@ -97,6 +97,7 @@ The transcript is casual Hinglish (Hindi in Devanagari and English in Latin scri
 
 ## Output
 - summary: 2-3 short lines: what progressed, what is blocked or risky, what is needed.
+  NEVER write a deadline or date words in the summary yourself (no kal, parso, tomorrow, Monday, next week, "by Friday"). Where a deadline matters, write the placeholder {{due:N}}, where N is that item's position in items (first item = 0); code replaces it with the item's exact date. Example: "Ramesh to finish the wardrobe {{due:1}}; tiles are running short."
 - items: one entry per distinct task, issue, material need, progress update or safety concern, in transcript order.
 - unclear_segments: parts you could not turn into a reliable item because they are too vague to act on even with the project context (e.g. "वो वाला काम" when nothing identifies it), or are garbled/[inaudible]. Empty list if none. Don't repeat something here that is already an item with its own clarification question.
 
@@ -267,19 +268,21 @@ def extract(
     for i, name in enumerate(settings.llm_providers):
         try:
             report, model_used = _ask(name, system, user)
-            if _wrong_script(report):
-                # Descriptions came back in Devanagari although English/Roman Hinglish was asked
-                # for. Ask the same model once more with an explicit reminder.
-                log.warning("%s wrote descriptions in Devanagari; retrying once", model_used)
-                retry, retry_model = _ask(name, system, user + LANGUAGE_REMINDER[language])
-                if not _wrong_script(retry):
+            problems = _output_problems(report)
+            if problems:
+                # e.g. descriptions in Devanagari although English was asked for, or the summary
+                # restating a deadline in its own words. Ask the same model once more.
+                log.warning("%s: %s; retrying once", model_used, ", ".join(problems))
+                reminders = "".join(REMINDERS[p][language] for p in problems)
+                retry, retry_model = _ask(name, system, user + reminders)
+                if len(_output_problems(retry)) < len(problems):
                     report, model_used = retry, retry_model
         except ProviderError as e:
             last = e
             if i < len(settings.llm_providers) - 1:
                 log.warning("Extraction via %s failed (%s) -> falling back to %s", name, e, settings.llm_providers[i + 1])
             continue
-        data, fixes = _postprocess(report, transcript, recording_date, context)
+        data, fixes = _postprocess(report, transcript, recording_date, context, language)
         if fixes:
             log.info("Grounding check: %s", " | ".join(fixes))
         return ExtractionResult(
@@ -308,6 +311,39 @@ LANGUAGE_REMINDER = {
            + " only, never Devanagari. Only source_quote, location_quote, quote and due.raw keep the transcript's script.")
     for lang in ("english", "hinglish")
 }
+
+
+# Deadline words the summary must not use itself (it uses {due:N} placeholders instead).
+SUMMARY_DATE_WORDS = re.compile(
+    r"(?<![\w\u0900-\u097F])(?:tomorrow|day after|kal|parso|parson|narso|"
+    r"mon|tues|wednes|thurs|fri|satur|sun)(?:day)?(?![\w\u0900-\u097F])"
+    r"|next week|this week|agle hafte|is hafte|end of (?:the )?(?:week|month)|mahine"
+    r"|कल|परसों|नरसों|हफ्ते|सोमवार|मंगलवार|बुधवार|गुरुवार|शुक्रवार|शनिवार|रविवार",
+    re.IGNORECASE,
+)
+PLACEHOLDER = re.compile(r"\{due:(\d+)\}")
+
+
+def _restates_dates(report: ActionReport) -> bool:
+    return bool(SUMMARY_DATE_WORDS.search(PLACEHOLDER.sub("", report.summary)))
+
+
+REMINDERS = {
+    "language": LANGUAGE_REMINDER,
+    "summary dates": {
+        lang: "\n\nREMINDER: the summary must not contain deadline or date words; use the {due:N} placeholders instead."
+        for lang in ("english", "hinglish")
+    },
+}
+
+
+def _output_problems(report: ActionReport) -> list[str]:
+    problems = []
+    if _wrong_script(report):
+        problems.append("language")
+    if _restates_dates(report):
+        problems.append("summary dates")
+    return problems
 
 
 def _wrong_script(report: ActionReport) -> bool:
@@ -343,7 +379,8 @@ def locate_quote(transcript: str, quote: str) -> list[int] | None:
     return [m.start(), m.end()] if m else None
 
 
-def _postprocess(report: ActionReport, transcript: str, recording_date: date, context: str = "") -> tuple[dict, list[str]]:
+def _postprocess(report: ActionReport, transcript: str, recording_date: date, context: str = "",
+                 language: str = "english") -> tuple[dict, list[str]]:
     data = report.model_dump()
     items = data["items"]
     for item in items:
@@ -362,7 +399,38 @@ def _postprocess(report: ActionReport, transcript: str, recording_date: date, co
     fixes += _flag_unspecified_things(items, context)
     for seg in data["unclear_segments"]:
         seg["source_span"] = locate_quote(transcript, seg["quote"])
+    data["summary"] = _fill_summary_dates(data["summary"], items, language)
     return data, fixes
+
+
+def _fmt_day(iso: str, weekday: bool = True) -> str:
+    d = date.fromisoformat(iso)
+    return f"{d:%a} {d.day} {d:%b}" if weekday else f"{d.day} {d:%b}"
+
+
+def _due_phrase(due: dict, language: str) -> str:
+    """The summary's wording for a deadline, built only from the item's resolved date."""
+    hinglish = language == "hinglish"
+    if due.get("resolved_date"):
+        day = _fmt_day(due["resolved_date"])
+        text = f"{day} tak" if hinglish else f"by {day}"
+    elif due.get("resolved_range"):
+        a, b = (_fmt_day(x, weekday=False) for x in due["resolved_range"])
+        text = f"{a} se {b} ke beech" if hinglish else f"between {a} and {b}"
+    else:
+        return ""   # no date we can vouch for: say nothing rather than guess
+    if due.get("certainty") == "tentative":
+        text += " (shayad)" if hinglish else " (tentative)"
+    return text
+
+
+def _fill_summary_dates(summary: str, items: list[dict], language: str) -> str:
+    def fill(m: re.Match) -> str:
+        n = int(m.group(1))
+        return _due_phrase(items[n]["due"], language) if 0 <= n < len(items) else ""
+    filled = PLACEHOLDER.sub(fill, summary)
+    filled = re.sub(r"\s+([,.;:!?])", r"\1", re.sub(r"[ \t]{2,}", " ", filled))
+    return filled.strip()
 
 
 def _ground_locations(items: list[dict], transcript: str) -> list[str]:

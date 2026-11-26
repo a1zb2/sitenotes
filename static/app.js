@@ -128,7 +128,19 @@
     updateDirty();
   }
   els.optionsCard.querySelectorAll("[data-lang]").forEach((b) =>
-    b.addEventListener("click", () => setLang(b.dataset.lang)));
+    b.addEventListener("click", () => {
+      const changed = state.lang !== b.dataset.lang;
+      setLang(b.dataset.lang);
+      if (changed) autoReextract();
+    }));
+
+  // On the results screen, switching language re-runs extraction right away (no button press).
+  // If an extraction is already running, it runs again once that one finishes.
+  function autoReextract() {
+    if (els.resultsView.hidden || !state.asr || !els.transcript.value.trim()) return;
+    if (state.busy) { state.pendingReextract = true; return; }
+    reextract();
+  }
 
   function updateContextBadge() { els.contextBadge.hidden = !els.contextInput.value.trim(); }
   els.contextInput.value = localStorage.getItem("sitenotes.context") || "";
@@ -368,6 +380,10 @@
       state.busy = false;
       els.extractOverlay.hidden = true;
       els.reextractBtn.disabled = false;
+      if (state.pendingReextract) {
+        state.pendingReextract = false;
+        if (state.lang !== state.extractedLang) reextract();
+      }
     }
   }
   els.reextractBtn.addEventListener("click", reextract);
