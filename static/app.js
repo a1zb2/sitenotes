@@ -50,7 +50,7 @@
     optionsCard: $("optionsCard"), optionsHome: $("optionsHome"), optionsResults: $("optionsResults"),
     recDate: $("recDate"), contextBox: $("contextBox"), contextInput: $("contextInput"), contextBadge: $("contextBadge"),
     stepTranscribe: $("stepTranscribe"), stepExtract: $("stepExtract"), slowHint: $("slowHint"),
-    transcript: $("transcriptInput"), backdrop: $("hlBackdrop"), dirtyHint: $("dirtyHint"),
+    transcript: $("transcriptInput"), backdrop: $("hlBackdrop"), dirtyHint: $("dirtyHint"), fixList: $("fixList"),
     reextractBtn: $("reextractBtn"), asrMeta: $("asrMeta"),
     summaryText: $("summaryText"), statChips: $("statChips"), groups: $("groups"),
     extractMeta: $("extractMeta"), extractOverlay: $("extractOverlay"),
@@ -293,6 +293,7 @@
     try {
       const form = new FormData();
       form.append("audio", blob, filename);
+      form.append("context", els.contextInput.value);   // names help the cleanup step
       state.asr = await api("transcribe", { method: "POST", body: form });
     } catch (e) {
       stopTimers(); state.busy = false;
@@ -309,7 +310,7 @@
     setStep(els.stepTranscribe, "done");
     setStep(els.stepExtract, "active");
 
-    els.transcript.value = state.asr.transcript;
+    setTranscript(state.asr.transcript, state.asr.corrections || []);
     renderAsrMeta();
     state.extraction = null;
     let extractError = null;
@@ -404,8 +405,10 @@
 
   function renderAsrMeta() {
     const a = state.asr;
+    const n = (a.corrections || []).length;
     els.asrMeta.innerHTML = modelLine("Transcribed by", a.model_used, state.info?.asr_primary,
-      `${fmtSecs(a.duration)} of audio · took ${fmtSecs(a.time_taken)}`);
+      `${fmtSecs(a.duration)} of audio · took ${fmtSecs(a.time_taken)}`) +
+      (n ? ` · <span class="fix-count">${n} misheard word${n === 1 ? "" : "s"} auto-corrected</span>` : "");
   }
 
   // Dates are computed server-side (dates.py); here we only format them.
@@ -519,21 +522,91 @@
     return m ? [m.index, m.index + m[0].length] : null;
   }
 
-  function renderBackdrop(span) {
+  // Two kinds of marks share this layer: words fixed by the cleanup step (green underline,
+  // original shown on hover) and the quote of the card you clicked (accent highlight).
+  state.fixes = [];        // [{original, corrected, reason, start, end}] in the CURRENT text
+  state.quoteSpan = null;
+
+  function renderBackdrop() {
     const text = els.transcript.value;
-    els.backdrop.innerHTML = span
-      ? `${esc(text.slice(0, span[0]))}<mark>${esc(text.slice(span[0], span[1]))}</mark>${esc(text.slice(span[1]))}\n`
-      : `${esc(text)}\n`;
+    const ranges = state.fixes.map((f, i) => ({ s: f.start, e: f.end, cls: "fix", i }));
+    if (state.quoteSpan) ranges.push({ s: state.quoteSpan[0], e: state.quoteSpan[1], cls: "q" });
+    const cuts = new Set([0, text.length]);
+    ranges.forEach((r) => { cuts.add(r.s); cuts.add(r.e); });
+    const points = [...cuts].filter((x) => x >= 0 && x <= text.length).sort((a, b) => a - b);
+    let html = "";
+    for (let k = 0; k < points.length - 1; k++) {
+      const a = points[k], b = points[k + 1];
+      const seg = esc(text.slice(a, b));
+      const hit = ranges.filter((r) => r.s <= a && b <= r.e);
+      if (!hit.length) { html += seg; continue; }
+      const fix = hit.find((r) => r.cls === "fix");
+      html += `<mark class="${hit.map((r) => r.cls).join(" ")}"${fix ? ` data-fix="${fix.i}"` : ""}>${seg}</mark>`;
+    }
+    els.backdrop.innerHTML = html + "\n";
     els.backdrop.scrollTop = els.transcript.scrollTop;
   }
-  function clearHighlight() { renderBackdrop(null); }
+  function clearHighlight() { state.quoteSpan = null; renderBackdrop(); }
+
+  let lastText = "";
+  function setTranscript(text, fixes) {
+    els.transcript.value = text;
+    lastText = text;
+    state.fixes = fixes.map((f) => ({ ...f }));
+    state.quoteSpan = null;
+    renderFixList();
+  }
+
+  // Keep correction marks on the right words while the user edits: marks before or after
+  // the edited stretch move with the text, a mark inside it is dropped (the user took over).
+  function shiftFixes(oldText, newText) {
+    let p = 0;
+    while (p < oldText.length && p < newText.length && oldText[p] === newText[p]) p++;
+    let s = 0;
+    while (s < oldText.length - p && s < newText.length - p &&
+           oldText[oldText.length - 1 - s] === newText[newText.length - 1 - s]) s++;
+    const editEnd = oldText.length - s, delta = newText.length - oldText.length;
+    state.fixes = state.fixes
+      .filter((f) => f.end <= p || f.start >= editEnd)
+      .map((f) => (f.start >= editEnd ? { ...f, start: f.start + delta, end: f.end + delta } : f));
+  }
+
+  function renderFixList() {
+    els.fixList.hidden = !state.fixes.length;
+    els.fixList.innerHTML = state.fixes.length
+      ? `<span class="fix-label">Auto-corrected</span>` + state.fixes.map((f) =>
+          `<span class="fix-chip" title="${esc(f.reason)}"><s>${esc(f.original)}</s> → ${esc(f.corrected)}</span>`).join("")
+      : "";
+  }
+
+  // Hover a corrected word: show what speech recognition originally heard.
+  const fixTip = Object.assign(document.createElement("div"), { className: "fix-tip", hidden: true });
+  document.body.appendChild(fixTip);
+  els.transcript.addEventListener("mousemove", (e) => {
+    for (const m of els.backdrop.querySelectorAll("mark.fix")) {
+      for (const r of m.getClientRects()) {
+        if (e.clientX >= r.left && e.clientX <= r.right && e.clientY >= r.top && e.clientY <= r.bottom) {
+          const f = state.fixes[+m.dataset.fix];
+          fixTip.innerHTML = `Heard <b>“${esc(f.original)}”</b>, corrected to <b>“${esc(f.corrected)}”</b>` +
+            (f.reason ? `<span>${esc(f.reason)}</span>` : "");
+          fixTip.style.left = `${Math.min(e.clientX + 12, window.innerWidth - 300)}px`;
+          fixTip.style.top = `${e.clientY + 18}px`;
+          fixTip.hidden = false;
+          return;
+        }
+      }
+    }
+    fixTip.hidden = true;
+  });
+  els.transcript.addEventListener("mouseleave", () => (fixTip.hidden = true));
 
   function highlight(quote, serverSpan) {
     const unchanged = els.transcript.value === state.extractedFrom;
     const span = (unchanged && serverSpan) || locate(els.transcript.value, quote);
-    renderBackdrop(span);
+    state.quoteSpan = span;
+    renderBackdrop();
     if (!span) { toast("That quote isn't in the transcript any more"); return; }
-    const mark = els.backdrop.querySelector("mark");
+    const mark = els.backdrop.querySelector("mark.q");
     const target = Math.max(0, mark.offsetTop - els.transcript.clientHeight / 3);
     els.transcript.scrollTo({ top: target, behavior: "smooth" });
   }
@@ -547,7 +620,12 @@
   }
 
   els.transcript.addEventListener("scroll", () => (els.backdrop.scrollTop = els.transcript.scrollTop));
-  els.transcript.addEventListener("input", () => { autosize(); clearHighlight(); updateDirty(); });
+  els.transcript.addEventListener("input", () => {
+    shiftFixes(lastText, els.transcript.value);
+    lastText = els.transcript.value;
+    renderFixList();
+    autosize(); clearHighlight(); updateDirty();
+  });
   new ResizeObserver(() => (els.backdrop.scrollTop = els.transcript.scrollTop)).observe(els.transcript);
 
   function activate(card) {
@@ -636,7 +714,7 @@
   els.newNoteBtn.addEventListener("click", () => {
     if (state.busy) return;
     hideError();
-    state.asr = null; state.extraction = null;
+    state.asr = null; state.extraction = null; state.fixes = [];
     els.recDate.value = todayLocal();
     showView("capture");
   });

@@ -11,8 +11,13 @@ audio (record in browser / WhatsApp .opus / .m4a / .mp3 / .webm / .wav)
   │  ffmpeg → 16 kHz mono; long notes split at quiet moments (≤ 5 min per chunk)
   ▼
 Stage 1 · Speech to text         Groq whisper-large-v3 → whisper-large-v3-turbo → Gemini
-  │  forced Hindi decoding + a Hinglish example sentence and site vocabulary as the prompt,
-  │  so English words stay in Latin script ("false ceiling का POP done है")
+  │  forced Hindi decoding + a Hinglish example sentence, site vocabulary and weekdays as
+  │  the prompt, so English words stay in Latin script ("false ceiling का POP done है")
+  ▼
+Stage 1.5 · Cleanup              Groq gpt-oss-120b (low effort, best effort)
+  │  fixes clear mishearings only ("wrong site" → "wrong shade", "पंडे" → "Monday").
+  │  The model returns a list of word fixes; Python applies them only when the words are
+  │  unique in the transcript. Corrected words are underlined, original shown on hover.
   ▼
 Stage 2 · Transcript → points    Groq openai/gpt-oss-120b → gpt-oss-20b → Gemini
   │  strict JSON schema + "never guess" rules + optional project context
@@ -23,6 +28,9 @@ Python checks (no AI)
   │                  was said about that action (not just in the same sentence)
   ├─ vague places    "upar wala kamra" / "woh wala room" → "(unclear)" + "Which room?"
   │                  unless the project context names exactly one room
+  ├─ "woh wala X"    an unnamed thing always gets a "Which X?" question
+  ├─ names           a person must be named in the transcript or context, and no extra
+  │                  name words (no invented surnames)
   └─ language        descriptions in Devanagari when English was asked → one retry
   ▼
 UI: editable transcript · summary · cards grouped by type · clarification questions ·
@@ -38,6 +46,7 @@ Every result shows which model answered. If a backup model was used, the UI says
 | `main.py` | FastAPI server: `/transcribe`, `/extract`, `/process`, `/info`, `/health` |
 | `auth.py` | Access-code gate for hosted demos (`ACCESS_CODE`) |
 | `asr/` | Speech-to-text providers behind one interface (`groq`, `gemini`, `local_hf` stub) + fallback chain |
+| `cleanup.py` | Fixes obvious mishearings between the two stages |
 | `extract.py` | Prompt, JSON schema, provider chain and the Python checks |
 | `dates.py` | Relative dates ("parso", "agle hafte", "5 tarikh") → real dates |
 | `audio.py` | ffmpeg decoding and silence-aware chunking |
@@ -80,6 +89,7 @@ All settings are environment variables (or `.env` locally). See `.env.example` f
 | `ASR_PROVIDERS` / `LLM_PROVIDERS` | `groq,gemini` | Provider order per stage |
 | `GROQ_EXTRACT_MODEL` | `openai/gpt-oss-120b` | Extraction model |
 | `GROQ_REASONING_EFFORT` | `medium` | `low` uses about half the tokens |
+| `CLEANUP_ENABLED` | `true` | The mishearing-fix step between transcription and extraction |
 | `FORCE_IPV4` | `true` | Avoids hangs on networks with a broken IPv6 route |
 | `PORT` / `HOST` | `8000` / `127.0.0.1` | The Docker image uses `10000` / `0.0.0.0` |
 
@@ -109,8 +119,8 @@ Visitors enter their email and get a one-time PIN from Cloudflare. The URL chang
 
 ## Known limitations
 
-- **Free-tier rate limits.** Groq allows about 8,000 tokens per minute on `gpt-oss-120b`. One extraction uses about 3,700, so roughly 2 per minute. After that, `gpt-oss-20b` and then Gemini take over automatically (slower, and Gemini Flash has only 20 requests a day per model). Whisper on Groq allows 20 requests per minute.
-- **Speech recognition is not perfect.** Expect occasional misheard words ("पढ़" vs "पड़", "लो" vs "लूं"). The transcript is editable, and **Re-extract** reruns stage 2 on the corrected text.
+- **Free-tier rate limits.** Groq allows about 8,000 tokens per minute on `gpt-oss-120b`. One note (cleanup + extraction) uses about 5,000, so roughly 1-2 notes per minute. After that, `gpt-oss-20b` and then Gemini take over automatically (slower, and Gemini Flash has only 20 requests a day per model). Whisper on Groq allows 20 requests per minute.
+- **Speech recognition is not perfect.** The cleanup step fixes clear mishearings, but it deliberately leaves anything it isn't sure about. The transcript is editable, and **Re-extract** reruns stage 2 on the corrected text. `compare.py` / `run_extract.py` work on the raw transcripts, without cleanup.
 - **The AI can still vary between runs.** The prompt rules plus the Python checks catch the important cases (made-up locations, wrong dates, vague rooms), but types and priorities can occasionally differ. Every point shows its source quote so it can be checked.
 - **Clarification questions may quote the supervisor's words in Devanagari**, even in English mode.
 - **Privacy.** Audio and transcripts are sent to Groq, and to Google when the fallback is used. Google's free Gemini tier may use the data to improve its products. Don't use it for sensitive client information without checking with the team.

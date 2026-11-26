@@ -65,7 +65,8 @@ class Item(Strict):
     description: str = Field(description="Clear, specific, self-contained action or fact.")
     location: str | None = Field(description="Floor/room/area where THIS action happens, only if the speaker stated it for this action; else null. Written in the output language, never Devanagari. A vague place the context can't pin to one room ends with '(unclear)', e.g. 'upstairs room (unclear)'.")
     location_quote: str | None = Field(description="The exact words inside this item's source_quote that state the location (original script). Required whenever location is not null; null otherwise.")
-    assignee_or_trade: str | None = Field(description="Person or trade responsible, only if stated or clearly identified by the project context; else null.")
+    assignee_or_trade: str | None = Field(description="Person or trade responsible, only if named in the transcript or clearly identified by the project context; else null. Write names exactly as said or as listed in the context: never add surnames or titles.")
+    assignee_quote: str | None = Field(description="The exact words from the transcript (or the project context) that name this person or trade. Required whenever assignee_or_trade is not null; null otherwise.")
     due: Due
     priority: Literal["high", "medium", "low"]
     quantity: str | None = Field(description="Amount with units, written in the output language with numbers unchanged; ranges stay ranges ('4 से 5 packet' -> '4-5 packets'); else null.")
@@ -99,6 +100,9 @@ The transcript is casual Hinglish (Hindi in Devanagari and English in Latin scri
 - items: one entry per distinct task, issue, material need, progress update or safety concern, in transcript order.
 - unclear_segments: parts you could not turn into a reliable item because they are too vague to act on even with the project context (e.g. "वो वाला काम" when nothing identifies it), or are garbled/[inaudible]. Empty list if none. Don't repeat something here that is already an item with its own clarification question.
 
+## Scope
+Only site work, materials, people's work and safety become items. Ignore personal or off-topic talk (tea, lunch, breaks, family, gossip, cricket, jokes, test remarks): it gets no item, no unclear_segment, and no mention in the summary.
+
 ## Item types
 - task: work someone has to do (next steps, pending work, calls to make).
 - issue: a problem, defect, mistake, delay or blocker (wrong material delivered, crack, rework, work stuck).
@@ -108,10 +112,12 @@ The transcript is casual Hinglish (Hindi in Devanagari and English in Latin scri
 
 ## Rules
 1. NEVER GUESS. Fill location, assignee_or_trade, quantity and due only from what was actually said about THAT item, or from the project context when it clearly and uniquely identifies the reference. A location belongs only to the action it is attached to: in "आज kitchen में POP हो गया है and plumber कल आएगा", kitchen is where the POP was done; the plumber's visit has no stated location, so its location is null. Do not carry a floor, room, person or date over from a neighbouring clause or sentence. location_quote must quote the words that state the location inside that item's own source_quote. Do not infer a trade from the type of work (putty does not mean "painter", tiling does not mean "tiler"): assignee_or_trade is only for a person, trade or team the speaker actually named, or that the project context assigns to that work. Otherwise use null.
+   Never add details that are not in the transcript or the context: no surnames, titles, quantities or places. If the speaker says "Vikas", write "Vikas", not "Vikas Pandey"; assignee_quote holds the words that name them.
 2. If a detail needed to act on the item is missing or ambiguous (which room? who? how much? by when?), set needs_clarification=true and write one short, specific clarification_question that names the vague words and, when the context offers candidates, lists them. Example: "'Upar wala kamra' - Bedroom 2 or the study on the 1st floor?". Only ask about details that matter for that item: a progress update rarely needs a deadline. Otherwise needs_clarification=false and clarification_question=null.
 3. Use the project context to resolve references such as people ("Ramesh wala kaam" -> Ramesh's trade), rooms and materials. If more than one thing in the context could match, do not pick one: ask.
    VAGUE PLACES. Relative or pointing references (ऊपर वाला कमरा/upar wala kamra, वो वाला room/woh wala room, नीचे/neeche, साइड वाला/side wala, बगल वाला, पीछे वाला, वहाँ/wahan) do not identify a room by themselves.
    - If the project context matches exactly one room, use that room's name as location (location_quote = the vague words) and needs_clarification can stay false.
+   UNSPECIFIED THINGS. "वो वाला X" / "woh wala X" / "vo wali X" (that X, without saying which) always needs needs_clarification=true and a "Which X?" question, unless the project context identifies that X uniquely or the speaker identifies it in the same breath ("woh wala laminate jo kal aaya tha").
    - Otherwise set location to a short description in the output language ending in "(unclear)" (e.g. "upstairs room (unclear)", "that room (unclear)"), set needs_clarification=true, and ask which room. When the context lists several candidates, name them: "'Upar wala kamra' - master bedroom or kids room?". Without context, simply: "Which room is 'upar wala kamra'?". When a question quotes the supervisor's words, write them in Roman script.
 4. Split: a rambling sentence with several actions becomes several items. Do not merge different rooms or trades into one item. When the speaker states a completed portion AND when the rest will be done ("60% done hai, kal tak baaki bhi ho jayega"), make the remaining work a separate task carrying that deadline, so the date is never lost. Ongoing work with an expected finish but no stated progress ("Ramesh wardrobe ka kaam kar raha hai, shayad parso tak ho jayega") is ONE task with that deadline, not a progress_update and not two items.
 5. Do not duplicate. Items about the same thing are ONE item: a shortage and the request to order more of it are a single material_request ("tiles कम पड़ रहे हैं ... 20-25 box और मंगवाने हैं" -> one item, quantity "20-25 boxes", source_quote covering both if they are adjacent). A problem and its obvious fix are ONE item (type issue, description includes the needed action, e.g. "Laminate delivered in the wrong shade; call the vendor for a replacement"). Descriptions say what must be done, not only what is wrong (progress updates excepted); for safety items, say what makes it safe (e.g. "Strengthen the weak shuttering before work continues").
@@ -352,6 +358,8 @@ def _postprocess(report: ActionReport, transcript: str, recording_date: date, co
         item["source_span"] = locate_quote(transcript, item["source_quote"])
     fixes = _ground_locations(items, transcript)
     fixes += _flag_vague_places(items, context)
+    fixes += _ground_assignees(items, transcript, context)
+    fixes += _flag_unspecified_things(items, context)
     for seg in data["unclear_segments"]:
         seg["source_span"] = locate_quote(transcript, seg["quote"])
     return data, fixes
@@ -420,6 +428,84 @@ def _flag_vague_places(items: list[dict], context: str) -> list[str]:
             item["needs_clarification"] = True
             item["clarification_question"] = f"Which room exactly is the '{name}'?"
             fixes.append(f"Flagged vague place '{words}' on \"{item['description']}\": it doesn't identify one room.")
+    return fixes
+
+
+# Words that may appear in assignee_or_trade without being a personal name.
+GENERIC_WORDS = {
+    "plumber", "carpenter", "electrician", "painter", "mistri", "mistry", "contractor", "labour", "labor",
+    "labourers", "laborers", "worker", "workers", "team", "vendor", "supplier", "supervisor", "tiler",
+    "tile", "tiles", "mason", "welder", "fabricator", "polisher", "engineer", "architect", "designer",
+    "helper", "site", "office", "client", "owner", "pop", "ceiling", "and", "the", "of", "for", "from",
+    "ji", "bhai", "sir", "sahab", "saab", "wala", "wale",
+}
+_TOKEN = re.compile(r"[A-Za-z]+|[\u0900-\u097F]+")
+
+
+def _ground_assignees(items: list[dict], transcript: str, context: str) -> list[str]:
+    """No invented people or name parts.
+
+    * assignee_quote (the words naming the person) must exist in the transcript or context.
+    * The assignee may not contain more personal-name words than the speaker said: name words
+      that appear neither in the transcript nor in the context are extra, and are dropped
+      when they outnumber the words in the quote ("Vikas Pandey" from "विकास" -> "Vikas").
+    """
+    fixes = []
+    known = (transcript + " " + context).lower()
+    for item in items:
+        who, words = item["assignee_or_trade"], (item["assignee_quote"] or "").strip()
+        if not who:
+            item["assignee_quote"] = None
+            continue
+        if not words or (locate_quote(transcript, words) is None and words.lower() not in context.lower()):
+            fixes.append(f"Removed person '{who}' from \"{item['description']}\": nobody by that name was mentioned.")
+            item["assignee_or_trade"] = item["assignee_quote"] = None
+            continue
+        unknown = [t for t in _TOKEN.findall(who) if t.lower() not in GENERIC_WORDS and t.lower() not in known]
+        allowed = len(_TOKEN.findall(words))
+        extra = unknown[allowed:] if len(unknown) > allowed else []
+        if extra:
+            trimmed = who
+            for t in extra:
+                trimmed = re.sub(rf"\s*\b{re.escape(t)}\b", "", trimmed)
+            trimmed = re.sub(r"\(\s*\)", "", trimmed).strip(" ,-")
+            fixes.append(f"Removed {', '.join(repr(t) for t in extra)} from '{who}': not said in the note.")
+            item["assignee_or_trade"] = trimmed or None
+    return fixes
+
+
+# "वो वाला switchboard", "woh wali tiles", "vo wale handle": a thing pointed at but not named.
+# (Python's \b doesn't work after Devanagari vowel signs, so word edges use explicit lookarounds.)
+_EDGE_BEFORE, _EDGE_AFTER = r"(?<![\w\u0900-\u097F])", r"(?![\w\u0900-\u097F])"
+UNSPECIFIED = re.compile(
+    _EDGE_BEFORE + r"(?:वो|वह|वोह|wo|woh|vo|voh|vah)\s+(?:वाला|वाली|वाले|wala|wali|wale|waala|waali|waale)\s+([^\s,।.!?]+)",
+    re.IGNORECASE,
+)
+RELATIVE_CLAUSE = re.compile(r"^\s*(?:\S+\s+){0,3}?(?:जो|जिस|जिसे|जिसका|jo|jis|jise|jiska)" + _EDGE_AFTER, re.IGNORECASE)
+
+
+def _flag_unspecified_things(items: list[dict], context: str) -> list[str]:
+    """Code-enforced version of the "woh wala X" rule: if an item's own words point at a
+    thing without naming it, the supervisor must be asked which one, unless a relative
+    clause right after identifies it ("... jo kal aaya tha") or X is named exactly once in
+    the project context."""
+    fixes = []
+    ctx = context.lower()
+    for item in items:
+        if item["needs_clarification"]:
+            continue
+        for m in UNSPECIFIED.finditer(item["source_quote"] or ""):
+            thing = m.group(1)
+            if RELATIVE_CLAUSE.match(item["source_quote"][m.end():]):
+                continue
+            if ctx and ctx.count(thing.lower()) == 1:
+                continue
+            item["needs_clarification"] = True
+            item["clarification_question"] = (
+                f"Which {thing} exactly?" if thing.isascii() else f"Which one exactly is meant by '{m.group(0)}'?"
+            )
+            fixes.append(f"Flagged unspecified '{m.group(0)}' on \"{item['description']}\": it doesn't say which one.")
+            break
     return fixes
 
 

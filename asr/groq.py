@@ -17,7 +17,7 @@ from asr.vocab import vocabulary
 from config import settings
 from groq_client import call
 
-PREVIOUS_TEXT_CHARS = 120   # Devanagari is token-hungry; stay well inside Whisper's 224 tokens
+PREVIOUS_TEXT_CHARS = 60    # Devanagari is token-hungry; keeps later-chunk prompts under 224 tokens
 STYLE_EXAMPLE = "हाँ सर, site पे carpenter आ गया है, कल से wardrobe का काम start करेंगे।"
 
 
@@ -27,7 +27,11 @@ class GroqWhisperASR(ASRProvider):
     def __init__(self) -> None:
         self.chunk_seconds = settings.asr_chunk_seconds   # 300 s of 16 kHz WAV ≈ 9.6 MB < 25 MB limit
         self._models = [settings.groq_asr_model, *settings.groq_asr_fallbacks]
+        # Whisper's prompt is capped at 224 tokens and Devanagari is token-hungry (measured:
+        # style + full vocabulary = 207 tokens). Later chunks carry the previous chunk's text,
+        # which already shows the Hinglish style, so they get only the Latin-script terms.
         self._vocab_prompt = f"{STYLE_EXAMPLE} {', '.join(vocabulary())}"
+        self._latin_vocab = ", ".join(t for t in vocabulary() if t.isascii())
 
     @property
     def model_id(self) -> str:
@@ -36,7 +40,7 @@ class GroqWhisperASR(ASRProvider):
     def transcribe_chunk(self, wav_bytes: bytes, previous_text: str = "") -> tuple[str, str]:
         prompt = self._vocab_prompt
         if previous_text:
-            prompt += ". " + previous_text[-PREVIOUS_TEXT_CHARS:]
+            prompt = f"{self._latin_vocab}. {previous_text[-PREVIOUS_TEXT_CHARS:]}"
 
         def request(client, model):
             return client.audio.transcriptions.create(

@@ -57,6 +57,12 @@ class Settings:
     groq_reasoning_effort: str = _str("GROQ_REASONING_EFFORT", "medium").lower()
     groq_timeout: float = _float("GROQ_TIMEOUT_SECONDS", 60)
 
+    # Transcript cleanup (fix obvious mishearings between transcription and extraction)
+    cleanup_enabled: bool = _str("CLEANUP_ENABLED", "true").lower() in ("1", "true", "yes")
+    cleanup_model: str = _str("CLEANUP_MODEL", "openai/gpt-oss-120b")
+    cleanup_fallbacks: list[str] = field(default_factory=lambda: _list("CLEANUP_FALLBACK_MODELS") or ["openai/gpt-oss-20b"])
+    cleanup_reasoning_effort: str = _str("CLEANUP_REASONING_EFFORT", "low").lower()
+
     # Long audio is split at a quiet point before this many seconds (all providers)
     asr_chunk_seconds: float = _float("ASR_CHUNK_SECONDS", _float("GEMINI_ASR_CHUNK_SECONDS", 300))
     force_ipv4: bool = _str("FORCE_IPV4", _str("GEMINI_FORCE_IPV4", "true")).lower() in ("1", "true", "yes")

@@ -8,7 +8,8 @@ Endpoints (all paths are relative, so the app works behind a Cloudflare tunnel U
     GET  /health      public liveness check (Render pings it)
     GET  /login       access-code screen when ACCESS_CODE is set (see auth.py)
     GET  /info        which providers/models are configured (the UI uses it to spot fallbacks)
-    POST /transcribe  multipart: audio                              -> transcript + timing
+    POST /transcribe  multipart: audio (+ context)                  -> transcript (mishearings
+                      fixed by cleanup.py), raw_transcript, corrections, timing
     POST /extract     JSON: transcript, context, language, recording_date -> action points
     POST /process     multipart: audio + same fields as /extract    -> both in one call
 
@@ -21,6 +22,7 @@ from __future__ import annotations
 import logging
 import os
 import tempfile
+import time
 from contextlib import asynccontextmanager
 from datetime import date
 from pathlib import Path
@@ -35,6 +37,7 @@ from pydantic import BaseModel, Field
 import auth
 from asr import get_asr
 from audio import AudioError
+from cleanup import cleanup
 from config import BASE_DIR, settings
 from extract import extract
 from providers import ProviderError
@@ -129,17 +132,23 @@ def _save_upload(upload: UploadFile) -> Path:
     return path
 
 
-def _transcribe(upload: UploadFile) -> dict:
+def _transcribe(upload: UploadFile, context: str = "") -> dict:
+    """Speech to text, then the cleanup pass that fixes obvious mishearings (cleanup.py)."""
     path = _save_upload(upload)
     try:
         result = get_asr().transcribe(path)
     finally:
         path.unlink(missing_ok=True)
+    start = time.perf_counter()
+    cleaned = cleanup(result.transcript, context)
     return {
-        "transcript": result.transcript,
+        "transcript": cleaned.text,               # what the UI shows and extraction uses
+        "raw_transcript": result.transcript,      # exactly what speech recognition heard
+        "corrections": cleaned.corrections_dicts(),
+        "cleanup_model": cleaned.model_used,
         "duration": result.duration,
         "model_used": result.model_used,
-        "time_taken": result.time_taken,
+        "time_taken": round(result.time_taken + time.perf_counter() - start, 2),
     }
 
 
@@ -175,8 +184,8 @@ def info():
 
 
 @app.post("/transcribe")
-def transcribe(audio: UploadFile = File(...)):
-    return _transcribe(audio)
+def transcribe(audio: UploadFile = File(...), context: str = Form("")):
+    return _transcribe(audio, context)
 
 
 class ExtractRequest(BaseModel):
@@ -198,7 +207,7 @@ def process(
     language: Literal["english", "hinglish"] = Form("english"),
     recording_date: str = Form(""),
 ):
-    transcription = _transcribe(audio)
+    transcription = _transcribe(audio, context)
     if not transcription["transcript"].strip():
         return {"transcription": transcription, "extraction": None, "detail": "No speech was detected."}
     extraction = extract(transcription["transcript"], _parse_date(recording_date), context, language).to_dict()

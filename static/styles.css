@@ -279,11 +279,26 @@ h2 { font-size: 15px; font-weight: 600; }
   white-space: pre-wrap; overflow-wrap: break-word; word-break: normal;
 }
 .hl-backdrop { position: absolute; inset: 0; overflow: hidden; color: transparent; pointer-events: none; }
-.hl-backdrop mark {
-  color: transparent; background: rgba(166, 90, 58, 0.18);
+.hl-backdrop mark { color: transparent; background: none; }
+.hl-backdrop mark.q {
+  background: rgba(166, 90, 58, 0.18);
   border-radius: 4px; box-shadow: 0 0 0 2px rgba(166, 90, 58, 0.18);
   animation: markIn .35s var(--ease);
 }
+/* words fixed by the cleanup step */
+.hl-backdrop mark.fix { background-color: rgba(60, 122, 85, 0.10); border-radius: 2px; box-shadow: inset 0 -2px 0 var(--progress); }
+.hl-backdrop mark.q.fix { background-color: rgba(166, 90, 58, 0.18); }
+.fix-list { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 10px; font-size: 12.5px; }
+.fix-label { font-size: 11px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; color: var(--text-3); margin-right: 2px; }
+.fix-chip { color: var(--progress); background: var(--progress-bg); border-radius: 999px; padding: 2px 9px; cursor: help; }
+.fix-chip s { opacity: .65; }
+.fix-count { color: var(--progress); }
+.fix-tip {
+  position: fixed; z-index: 60; max-width: 290px; pointer-events: none;
+  background: #2A2622; color: #fff; font-size: 13px; line-height: 1.45;
+  padding: 8px 11px; border-radius: 9px; box-shadow: var(--shadow-lg);
+}
+.fix-tip span { display: block; color: #CFC6B8; font-size: 12px; margin-top: 2px; }
 @keyframes markIn { from { background: rgba(166, 90, 58, 0.45); } }
 .hl-input {
   position: relative; display: block; width: 100%;
