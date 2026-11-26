@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>SiteNotes · Access</title>
+  <meta name="theme-color" content="#F4F0E9">
+  <link rel="icon" href="static/favicon.svg" type="image/svg+xml">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="static/styles.css">
+  <style>
+    .gate { min-height: 100vh; display: grid; place-items: center; padding: 24px 16px; }
+    .gate-card { width: min(380px, 100%); padding: 32px 28px 26px; text-align: center; animation: fadeUp .35s var(--ease); }
+    .gate-card .logo { width: 44px; height: 44px; margin: 0 auto 14px; display: block; }
+    .gate-card h1 { font-size: 22px; margin-bottom: 6px; }
+    .gate-card p { margin: 0 0 22px; color: var(--text-2); font-size: 14.5px; }
+    .gate-form { display: flex; flex-direction: column; gap: 12px; text-align: left; }
+    .gate-form .input { width: 100%; padding: 11px 13px; font-size: 15px; }
+    .gate-form .btn { width: 100%; padding: 11px 16px; background: var(--accent); color: #fff; font-size: 15px; }
+    .gate-form .btn:hover { background: var(--accent-hover); }
+    .gate-error { font-size: 13.5px; color: #8A2A1C; background: #FFF4F2; border: 1px solid #F2C7BF; border-radius: var(--radius-sm); padding: 8px 11px; }
+  </style>
+</head>
+<body>
+  <main class="gate">
+    <div class="card gate-card">
+      <svg class="logo" viewBox="0 0 32 32" aria-hidden="true">
+        <rect x="1" y="1" width="30" height="30" rx="8" fill="var(--accent)"/>
+        <path d="M9 23V9h14v14H17" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+        <path d="M17 23a6 6 0 0 0-6-6" fill="none" stroke="#fff" stroke-width="1.6" stroke-linecap="round" opacity=".75"/>
+        <path d="M16 9v5" stroke="#fff" stroke-width="2" stroke-linecap="round"/>
+      </svg>
+      <h1>SiteNotes</h1>
+      <p>Enter the access code to continue.</p>
+      <form class="gate-form" method="post" action="login">
+        <div id="gateError" class="gate-error" role="alert" hidden></div>
+        <label class="label" for="code">Access code</label>
+        <input id="code" name="code" type="password" class="input" autocomplete="current-password" required autofocus>
+        <button class="btn" type="submit">Continue</button>
+      </form>
+    </div>
+  </main>
+  <script>
+    const err = new URLSearchParams(location.search).get("error");
+    const box = document.getElementById("gateError");
+    if (err) {
+      box.textContent = err === "locked"
+        ? "Too many attempts. Please wait 10 minutes and try again."
+        : "That code isn't right. Please check it and try again.";
+      box.hidden = false;
+    }
+  </script>
+</body>
+</html>

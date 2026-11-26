@@ -1,0 +1,186 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>SiteNotes</title>
+  <meta name="description" content="Turn site supervisors' voice notes into clear action points.">
+  <meta name="theme-color" content="#F4F0E9">
+  <link rel="icon" href="static/favicon.svg" type="image/svg+xml">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Noto+Sans+Devanagari:wght@400;500;600&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="static/styles.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <a class="brand" href="./" aria-label="SiteNotes home">
+        <svg class="logo" viewBox="0 0 32 32" aria-hidden="true">
+          <rect x="1" y="1" width="30" height="30" rx="8" fill="var(--accent)"/>
+          <path d="M9 23V9h14v14H17" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+          <path d="M17 23a6 6 0 0 0-6-6" fill="none" stroke="#fff" stroke-width="1.6" stroke-linecap="round" opacity=".75"/>
+          <path d="M16 9v5" stroke="#fff" stroke-width="2" stroke-linecap="round"/>
+        </svg>
+        <span class="brand-text">
+          <span class="brand-name">SiteNotes</span>
+          <span class="brand-tag">Site voice notes, turned into action</span>
+        </span>
+      </a>
+      <button id="newNoteBtn" class="btn btn-ghost" type="button" hidden>
+        <svg viewBox="0 0 24 24" class="icon" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+        New note
+      </button>
+    </div>
+  </header>
+
+  <main class="page">
+    <div id="errorBanner" class="banner" role="alert" hidden>
+      <svg viewBox="0 0 24 24" class="icon" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 8v5M12 16.5v.01"/></svg>
+      <span id="errorText"></span>
+      <button id="errorClose" class="banner-close" type="button" aria-label="Dismiss">&times;</button>
+    </div>
+
+    <!-- 1. Capture -->
+    <section id="captureView" class="view capture-view">
+      <div class="hero">
+        <h1>Record a site update</h1>
+        <p>Speak naturally in Hindi, English or both. SiteNotes turns it into tasks, issues and the follow-up questions to ask.</p>
+      </div>
+
+      <div class="card capture-card">
+        <div class="recorder">
+          <button id="recordBtn" class="record-btn" type="button" aria-label="Start recording">
+            <span class="record-pulse" aria-hidden="true"></span>
+            <svg class="icon-mic" viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21"/></svg>
+            <svg class="icon-stop" viewBox="0 0 24 24" aria-hidden="true"><rect x="7" y="7" width="10" height="10" rx="2"/></svg>
+          </button>
+          <div class="rec-status">
+            <span id="recTimer" class="rec-timer">00:00</span>
+            <span id="recHint" class="rec-hint">Tap to start recording</span>
+          </div>
+          <div id="levelMeter" class="level-meter" aria-hidden="true"></div>
+        </div>
+
+        <div class="or"><span>or</span></div>
+
+        <label id="dropzone" class="dropzone" for="fileInput">
+          <input id="fileInput" type="file" accept="audio/*,.opus,.ogg,.m4a,.mp3,.webm,.wav,.aac" hidden>
+          <svg viewBox="0 0 24 24" class="icon dz-icon" aria-hidden="true"><path d="M12 16V4M7 9l5-5 5 5M4 16v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/></svg>
+          <span class="dz-title"><strong>Drop an audio file</strong> or <span class="link">browse</span></span>
+          <span class="dz-sub">WhatsApp voice notes (.opus, .ogg), .m4a, .mp3, .webm, .wav</span>
+        </label>
+      </div>
+
+      <div id="optionsHome"></div>
+    </section>
+
+    <!-- Options card: lives in the capture view, and moves into the results view (for Re-extract) -->
+    <div id="optionsCard" class="card options-card">
+      <div class="options-row">
+        <div class="field">
+          <span class="label" id="langLabel">Output language</span>
+          <div class="segmented" role="radiogroup" aria-labelledby="langLabel">
+            <button type="button" role="radio" data-lang="english" aria-checked="true">English</button>
+            <button type="button" role="radio" data-lang="hinglish" aria-checked="false">Hinglish</button>
+          </div>
+        </div>
+        <div class="field">
+          <label class="label" for="recDate">Recording date</label>
+          <input id="recDate" type="date" class="input">
+        </div>
+      </div>
+      <details id="contextBox" class="context">
+        <summary>
+          <svg viewBox="0 0 24 24" class="icon chev" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg>
+          Project context <span class="muted">optional</span>
+          <span id="contextBadge" class="context-badge" hidden>added</span>
+        </summary>
+        <textarea id="contextInput" class="input" rows="4" spellcheck="false"
+          placeholder="Rooms: master bedroom (2nd floor), study (2nd floor), kitchen&#10;People: Ramesh (carpenter), Suresh (electrician)&#10;Materials: Century plywood, Merino laminate"></textarea>
+        <p class="hint">Helps resolve references like “Ramesh wala kaam” or “upar wala kamra”. Saved in this browser only.</p>
+      </details>
+    </div>
+
+    <!-- 2. Processing -->
+    <section id="processingView" class="view" hidden>
+      <div class="card processing-card">
+        <ol class="steps">
+          <li id="stepTranscribe" class="step">
+            <span class="step-icon" aria-hidden="true"></span>
+            <div class="step-body">
+              <div class="step-title">Transcribing<span class="step-time" data-time></span></div>
+              <div class="step-sub">Turning the voice note into text</div>
+            </div>
+          </li>
+          <li id="stepExtract" class="step">
+            <span class="step-icon" aria-hidden="true"></span>
+            <div class="step-body">
+              <div class="step-title">Extracting action points<span class="step-time" data-time></span></div>
+              <div class="step-sub">Finding tasks, issues, dates and what's unclear</div>
+            </div>
+          </li>
+        </ol>
+        <p id="slowHint" class="slow-hint" hidden>
+          Taking longer than usual. The AI service is busy right now; SiteNotes retries and switches to a backup model automatically.
+        </p>
+      </div>
+    </section>
+
+    <!-- 3. Results -->
+    <section id="resultsView" class="view results-view" hidden>
+      <div class="col col-left">
+        <div class="card transcript-card">
+          <div class="card-head">
+            <h2>Transcript</h2>
+            <span class="muted small">Editable</span>
+          </div>
+          <div class="hl-wrap">
+            <div id="hlBackdrop" class="hl-backdrop" aria-hidden="true"></div>
+            <textarea id="transcriptInput" class="hl-input" spellcheck="false" aria-label="Transcript"></textarea>
+          </div>
+          <div class="transcript-foot">
+            <span id="dirtyHint" class="dirty-hint" hidden>Changed. Re-extract to update the points.</span>
+            <button id="reextractBtn" class="btn btn-secondary" type="button">
+              <svg viewBox="0 0 24 24" class="icon" aria-hidden="true"><path d="M20 11a8 8 0 1 0-2.3 5.7M20 5v6h-6"/></svg>
+              Re-extract
+            </button>
+          </div>
+          <div id="asrMeta" class="meta-line"></div>
+        </div>
+        <div id="optionsResults"></div>
+      </div>
+
+      <div class="col col-right">
+        <div id="pointsPanel" class="points-panel">
+          <div class="card summary-card">
+            <div class="card-head">
+              <h2>Summary</h2>
+              <div class="export">
+                <button id="copyBtn" class="btn btn-ghost btn-sm" type="button">
+                  <svg viewBox="0 0 24 24" class="icon" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V6a2 2 0 0 1 2-2h9"/></svg>
+                  Copy for WhatsApp
+                </button>
+                <button id="downloadBtn" class="btn btn-ghost btn-sm" type="button">
+                  <svg viewBox="0 0 24 24" class="icon" aria-hidden="true"><path d="M12 4v11M7 10l5 5 5-5M5 20h14"/></svg>
+                  JSON
+                </button>
+              </div>
+            </div>
+            <p id="summaryText" class="summary-text"></p>
+            <div id="statChips" class="stat-chips"></div>
+          </div>
+          <div id="groups" class="groups"></div>
+          <div id="extractMeta" class="meta-line meta-right"></div>
+          <div id="extractOverlay" class="panel-overlay" hidden>
+            <span class="spinner" aria-hidden="true"></span> Extracting…
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+  <script src="static/app.js" defer></script>
+</body>
+</html>
